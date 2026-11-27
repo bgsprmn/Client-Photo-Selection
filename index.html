@@ -132,7 +132,7 @@
 
     let state = {
       view: 'landing', // 'landing' | 'login' | 'access' | 'admin' | 'gallery' | 'review' | 'submitted'
-      authMode: initialPhotographers.length === 0 ? 'signup' : 'signin', // Default ke 'signup' jika belum ada akun sama sekali
+      authMode: 'signin', // Bisa langsung berpindah antara 'signin' dan 'signup' kapan saja
       photographers: initialPhotographers,
       currentUser: initialUser,
       isAdminAuthenticated: Boolean(initialUser),
@@ -264,19 +264,62 @@
       return null;
     }
 
+    function extractDriveFileId(urlOrId) {
+      const cleaned = (urlOrId || '').trim();
+      const fileMatch = cleaned.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      if (fileMatch) return fileMatch[1];
+      const openMatch = cleaned.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+      if (openMatch) return openMatch[1];
+      const lh3Match = cleaned.match(/googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/);
+      if (lh3Match) return lh3Match[1];
+      if (/^[a-zA-Z0-9_-]{20,}$/.test(cleaned) && !cleaned.includes('folders')) return cleaned;
+      return null;
+    }
+
+    function parseManualDrivePhotoLinks(rawText, existingPhotos = []) {
+      const lines = (rawText || '')
+        .split(/[\n,\s]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+
+      const seenIds = new Set(existingPhotos.map(p => p.driveFileId));
+      const newPhotos = [];
+
+      lines.forEach((line) => {
+        const fileId = extractDriveFileId(line);
+        if (fileId && !seenIds.has(fileId)) {
+          seenIds.add(fileId);
+          const seq = existingPhotos.length + newPhotos.length + 1;
+          newPhotos.push({
+            id: `drv-${fileId}`,
+            number: String(seq).padStart(3, '0'),
+            filename: `BGS_PHOTO_${String(seq).padStart(3, '0')}.JPG`,
+            driveFileId: fileId,
+            url: `https://drive.google.com/thumbnail?id=${fileId}&sz=w1200`,
+            fallbackUrl: `https://lh3.googleusercontent.com/d/${fileId}=w1200`,
+            webViewLink: `https://drive.google.com/file/d/${fileId}/view`,
+            hidden: false,
+            selected: false
+          });
+        }
+      });
+
+      return newPhotos;
+    }
+
     async function fetchPhotosFromGoogleDrive(folderId, apiKey) {
-      const q = encodeURIComponent(
+      const query = encodeURIComponent(
         `'${folderId}' in parents and (mimeType='image/jpeg' or mimeType='image/png' or mimeType='image/webp') and trashed=false`
       );
       const fields = encodeURIComponent('files(id,name,mimeType,thumbnailLink,webViewLink)');
-      const endpoint = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&orderBy=name&pageSize=1000&key=${encodeURIComponent(apiKey)}`;
+      const endpoint = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=name&pageSize=1000&key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint);
       const data = await res.json();
 
       if (!res.ok) {
-        const apiErr = (data && data.error && data.error.message) ? data.error.message : 'Gagal mengakses folder Google Drive.';
-        throw new Error(apiErr);
+        const msg = (data && data.error && data.error.message) ? data.error.message : 'Gagal membaca folder Google Drive.';
+        throw new Error(msg);
       }
 
       const files = (data.files || []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -599,8 +642,7 @@
 
     // VIEW B: PHOTOGRAPHER SIGN IN & SIGN UP (MULTI-STUDIO)
     function renderLoginView() {
-      const hasAccounts = state.photographers.length > 0;
-      const isSignUp = state.authMode === 'signup' || !hasAccounts;
+      const isSignUp = state.authMode === 'signup';
       return `
         <div class="min-h-screen flex items-center justify-center px-4 py-10 bg-[#08080A] relative">
           <div class="w-full max-w-md bg-[#111115] border border-white/10 rounded-2xl p-8 sm:p-10 shadow-2xl fade-in">
@@ -614,22 +656,20 @@
                 CLIENT PHOTO SELECTION • STUDIO PORTAL
               </span>
               <h2 class="text-2xl font-light text-white tracking-wide">
-                ${isSignUp ? 'Daftar Akun Fotografer' : 'Login Fotografer'}
+                ${isSignUp ? 'Daftar Akun Fotografer (Sign Up)' : 'Login Fotografer (Sign In)'}
               </h2>
               <p class="text-xs text-zinc-400 mt-1.5">
-                ${!hasAccounts
-                  ? 'Belum ada akun fotografer terdaftar. Silakan buat akun studio Anda terlebih dahulu (Sign Up).'
-                  : isSignUp
+                ${isSignUp
                   ? 'Buat akun studio fotografi baru untuk mengelola galeri pilihan foto klien.'
-                  : 'Masuk menggunakan email dan password studio yang sudah Anda daftarkan.'}
+                  : 'Sudah punya akun? Masuk menggunakan email dan password studio yang sudah Anda daftarkan.'}
               </p>
             </div>
 
             <div class="grid grid-cols-2 p-1 rounded-xl bg-[#0A0A0D] border border-zinc-800 mb-6">
-              <button type="button" data-auth-mode="signin" class="py-2 rounded-lg text-xs font-semibold uppercase tracking-wider transition ${!isSignUp ? 'bg-[#C6A87C] text-black' : 'text-zinc-400 hover:text-white'}">
+              <button type="button" data-auth-mode="signin" class="py-2.5 rounded-lg text-xs font-semibold uppercase tracking-wider transition ${!isSignUp ? 'bg-[#C6A87C] text-black' : 'text-zinc-400 hover:text-white'}">
                 Sign In
               </button>
-              <button type="button" data-auth-mode="signup" class="py-2 rounded-lg text-xs font-semibold uppercase tracking-wider transition ${isSignUp ? 'bg-[#C6A87C] text-black' : 'text-zinc-400 hover:text-white'}">
+              <button type="button" data-auth-mode="signup" class="py-2.5 rounded-lg text-xs font-semibold uppercase tracking-wider transition ${isSignUp ? 'bg-[#C6A87C] text-black' : 'text-zinc-400 hover:text-white'}">
                 Sign Up
               </button>
             </div>
@@ -911,7 +951,17 @@
                 <input type="url" id="new-drive-url" required placeholder="https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz" class="w-full px-4 py-3 rounded-xl bg-[#0A0A0D] border border-zinc-800 focus:border-[#C6A87C] text-sm text-white font-mono outline-none" />
                 <p class="text-[11px] text-zinc-500 mt-1.5 flex items-center gap-1.5">
                   <i data-lucide="info" class="w-3.5 h-3.5 text-[#C6A87C]"></i>
-                  Pastikan folder Google Drive disetel ke "Anyone with the link (Viewer)" dan API Key sudah terpasang.
+                  Pastikan folder Google Drive disetel ke "Anyone with the link (Viewer)".
+                </p>
+              </div>
+
+              <div>
+                <label class="block text-xs uppercase tracking-wider text-[#C6A87C] mb-2">
+                  Atau Tempel Link Foto Google Drive Langsung (Bisa Banyak Link Sekaligus, Tanpa API Key)
+                </label>
+                <textarea id="new-manual-drive-links" rows="3" placeholder="Tempel 1 atau banyak link foto dari Google Drive di sini (pisahkan dengan Enter), contoh:&#10;https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing" class="w-full px-4 py-3 rounded-xl bg-[#0A0A0D] border border-zinc-800 focus:border-[#C6A87C] text-xs font-mono text-white outline-none"></textarea>
+                <p class="text-[11px] text-zinc-500 mt-1">
+                  Jika Anda belum memasang Google Drive API Key, tempelkan link-link file foto Drive di kolom ini agar foto langsung muncul di galeri.
                 </p>
               </div>
 
@@ -1068,17 +1118,40 @@
                 </div>
 
                 ${selectedProject.photos.length === 0 ? `
-                  <div class="py-16 text-center border border-dashed border-white/10 rounded-2xl">
-                    <i data-lucide="folder-search" class="w-10 h-10 text-zinc-600 mx-auto mb-3"></i>
-                    <p class="text-sm text-zinc-300 mb-1">Belum ada foto yang dimuat dari folder Google Drive ini.</p>
-                    <p class="text-xs text-zinc-500 max-w-md mx-auto mb-5">
-                      Pastikan Google Drive API Key sudah diisi di tab <strong>Google Drive API Setup</strong> dan folder Drive disetel ke <em>Anyone with the link</em>, lalu klik tombol di bawah.
+                  <div class="py-12 px-6 text-center border border-dashed border-white/15 rounded-2xl bg-[#0A0A0D]/60">
+                    <i data-lucide="folder-search" class="w-10 h-10 text-[#C6A87C] mx-auto mb-3"></i>
+                    <p class="text-sm font-medium text-white mb-1">Belum Ada Foto di Galeri Proyek Ini</p>
+                    <p class="text-xs text-zinc-400 max-w-lg mx-auto mb-6">
+                      Anda dapat langsung menempelkan <strong class="text-white">link file foto Google Drive</strong> di bawah ini (tanpa API Key), atau klik sinkronisasi folder otomatis.
                     </p>
-                    <button id="btn-sync-drive-empty" class="px-5 py-2.5 rounded-xl bg-[#C6A87C] text-black text-xs font-semibold uppercase tracking-wider">
-                      Sinkronkan Google Drive Sekarang
-                    </button>
+
+                    <div class="max-w-xl mx-auto text-left space-y-3 mb-6">
+                      <label class="block text-[11px] uppercase tracking-wider text-[#C6A87C] font-semibold">
+                        Tempel Link Foto Google Drive (Satu atau Banyak Link, Pisahkan dengan Enter)
+                      </label>
+                      <textarea id="inline-drive-links-input" rows="4" placeholder="https://drive.google.com/file/d/1xxxx/view?usp=sharing&#10;https://drive.google.com/file/d/1yyyy/view?usp=sharing" class="w-full px-4 py-3 rounded-xl bg-[#111115] border border-zinc-700 focus:border-[#C6A87C] text-xs font-mono text-white outline-none"></textarea>
+                      <div class="flex flex-wrap items-center gap-3">
+                        <button type="button" id="btn-import-inline-links" class="px-5 py-2.5 rounded-xl bg-[#C6A87C] hover:bg-[#D6BA91] text-black text-xs font-semibold uppercase tracking-wider">
+                          Tambahkan Foto dari Link
+                        </button>
+                        <button type="button" id="btn-sync-drive-empty" class="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-medium uppercase tracking-wider">
+                          Sync Folder Otomatis (API Key)
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 ` : `
+                  <div class="mb-6 p-4 rounded-xl bg-[#0A0A0D] border border-white/10">
+                    <label class="block text-[11px] uppercase tracking-wider text-[#C6A87C] mb-2">
+                      Tambah Foto Lagi via Link Google Drive (Tempel 1 atau Banyak Link File Drive)
+                    </label>
+                    <div class="flex flex-col sm:flex-row gap-3">
+                      <textarea id="inline-drive-links-input" rows="2" placeholder="https://drive.google.com/file/d/1xxxx/view?usp=sharing" class="flex-1 px-3.5 py-2 rounded-xl bg-[#111115] border border-zinc-800 focus:border-[#C6A87C] text-xs font-mono text-white outline-none"></textarea>
+                      <button type="button" id="btn-import-inline-links" class="px-5 py-2.5 rounded-xl bg-[#C6A87C] hover:bg-[#D6BA91] text-black text-xs font-semibold uppercase tracking-wider shrink-0">
+                        + Tambah Foto
+                      </button>
+                    </div>
+                  </div>
                   <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
                     ${selectedProject.photos.map(photo => `
                       <div class="rounded-xl overflow-hidden border bg-[#0A0A0D] transition ${photo.hidden ? 'border-red-500/30 opacity-45' : photo.selected ? 'border-[#C6A87C]' : 'border-white/10'}">
@@ -1672,11 +1745,6 @@
       document.querySelectorAll('[data-auth-mode]').forEach(btn => {
         btn.onclick = () => {
           const requestedMode = btn.getAttribute('data-auth-mode');
-          if (requestedMode === 'signin' && state.photographers.length === 0) {
-            showToast('Belum ada akun fotografer terdaftar. Silakan buat akun baru di Sign Up terlebih dahulu.', 'warning');
-            setState({ authMode: 'signup' });
-            return;
-          }
           setState({ authMode: requestedMode });
         };
       });
@@ -1686,18 +1754,13 @@
       if (loginForm) {
         loginForm.onsubmit = (e) => {
           e.preventDefault();
-          if (state.photographers.length === 0) {
-            showToast('Belum ada akun fotografer yang terdaftar. Silakan daftar di tab Sign Up.', 'error');
-            setState({ authMode: 'signup' });
-            return;
-          }
           const email = document.getElementById('login-email').value.trim().toLowerCase();
           const password = document.getElementById('login-password').value;
           const matchedUser = state.photographers.find(
             u => u.email.toLowerCase() === email && u.password === password
           );
           if (!matchedUser) {
-            showToast('Akun tidak ditemukan atau password salah! Pastikan Anda sudah Sign Up terlebih dahulu.', 'error');
+            showToast('Email atau password tidak cocok. Jika belum memiliki akun, silakan klik tab Sign Up.', 'error');
             return;
           }
           setState({
@@ -1814,10 +1877,13 @@
           const deadline = document.getElementById('new-deadline').value;
           const extraPhotoPrice = Number(document.getElementById('new-extra-price').value) || 50000;
           const description = document.getElementById('new-description').value.trim();
+          const manualLinksRaw = document.getElementById('new-manual-drive-links')
+            ? document.getElementById('new-manual-drive-links').value
+            : '';
 
-          const folderId = extractDriveFolderId(driveFolderUrl);
+          const folderId = extractDriveFolderId(driveFolderUrl) || extractDriveFileId(driveFolderUrl);
           if (!folderId) {
-            showToast('Link folder Google Drive tidak valid. Pastikan berformat https://drive.google.com/drive/folders/...', 'error');
+            showToast('Link Google Drive tidak valid. Pastikan Anda menyalin link folder atau file Google Drive.', 'error');
             return;
           }
 
@@ -1832,19 +1898,28 @@
             .replace(/(^-|-$)/g, '') + '-' + Math.floor(100 + Math.random() * 900);
 
           setState({ isSyncingDrive: true });
-          let fetchedPhotos = [];
+          let fetchedPhotos = parseManualDrivePhotoLinks(manualLinksRaw, []);
           let syncNotice = '';
 
           try {
             const activeKey = getCurrentApiKey();
-            if (activeKey) {
-              fetchedPhotos = await fetchPhotosFromGoogleDrive(folderId, activeKey);
-              syncNotice = `Berhasil membaca ${fetchedPhotos.length} foto asli dari Google Drive!`;
+            if (activeKey && extractDriveFolderId(driveFolderUrl)) {
+              const apiPhotos = await fetchPhotosFromGoogleDrive(extractDriveFolderId(driveFolderUrl), activeKey);
+              if (apiPhotos.length > 0) {
+                fetchedPhotos = apiPhotos;
+              }
+            }
+            if (fetchedPhotos.length > 0) {
+              syncNotice = `Berhasil memuat ${fetchedPhotos.length} foto dari Google Drive!`;
             } else {
-              syncNotice = 'Proyek dibuat! Pasang Google Drive API Key di menu Google Drive API Setup agar foto langsung dimuat.';
+              syncNotice = 'Proyek dibuat! Tempelkan link foto Google Drive atau pasang Google Drive API Key untuk memuat foto.';
             }
           } catch (err) {
-            syncNotice = `Proyek dibuat, namun gagal membaca folder Drive: ${err.message}`;
+            if (fetchedPhotos.length > 0) {
+              syncNotice = `Berhasil memuat ${fetchedPhotos.length} foto dari link yang ditempel!`;
+            } else {
+              syncNotice = 'Proyek dibuat! Anda bisa langsung menempelkan link foto Drive di halaman kelola galeri.';
+            }
           }
 
           const newProj = {
@@ -1930,36 +2005,36 @@
         };
       }
 
-      // Save Project Settings
-      const saveProjSettingsBtn = document.getElementById('btn-save-project-settings');
-      if (saveProjSettingsBtn) {
-        saveProjSettingsBtn.onclick = () => {
+      // Import Direct Google Drive File Links
+      const importInlineBtn = document.getElementById('btn-import-inline-links');
+      if (importInlineBtn) {
+        importInlineBtn.onclick = () => {
           const proj = getActiveProject();
-          if (!proj) return;
-          const newCode = document.getElementById('setting-access-code').value.trim().toUpperCase();
-          const newMax = Math.max(1, Number(document.getElementById('setting-max-quota').value) || 20);
-          const newDeadline = document.getElementById('setting-deadline').value;
-          const newDriveUrl = document.getElementById('setting-drive-url').value.trim();
-          const newFolderId = extractDriveFolderId(newDriveUrl) || proj.driveFolderId;
-          const newActive = document.getElementById('setting-gallery-active').checked;
-          const newAllowExtra = document.getElementById('setting-allow-extra').checked;
+          const inputEl = document.getElementById('inline-drive-links-input');
+          if (!proj || !inputEl) return;
+
+          const added = parseManualDrivePhotoLinks(inputEl.value, proj.photos);
+          if (added.length === 0) {
+            showToast('Tidak ditemukan link file Google Drive baru yang valid. Pastikan format link https://drive.google.com/file/d/...', 'warning');
+            return;
+          }
+
+          const merged = [...proj.photos, ...added].map((p, idx) => ({
+            ...p,
+            number: String(idx + 1).padStart(3, '0')
+          }));
 
           const updated = state.projects.map(p =>
             p.id === proj.id
               ? {
                   ...p,
-                  accessCode: newCode,
-                  maxSelections: newMax,
-                  deadline: newDeadline,
-                  driveFolderUrl: newDriveUrl,
-                  driveFolderId: newFolderId,
-                  isGalleryActive: newActive,
-                  allowExtraSelections: newAllowExtra
+                  photos: merged,
+                  lastSyncedAt: new Date().toLocaleString('en-GB') + ' WIB'
                 }
               : p
           );
           setState({ projects: updated });
-          showToast('Pengaturan proyek berhasil diperbarui!', 'success');
+          showToast(`Berhasil menambahkan ${added.length} foto dari Google Drive ke galeri!`, 'success');
         };
       }
 
